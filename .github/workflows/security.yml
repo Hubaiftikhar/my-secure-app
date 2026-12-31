@@ -72,6 +72,7 @@ jobs:
           name: semgrep-report
           path: security-artifacts/semgrep.sarif
           retention-days: 30
+
   sca-scan:
     name: Dependency Scan (Trivy fs)
     runs-on: ubuntu-latest
@@ -100,6 +101,7 @@ jobs:
           name: trivy-fs-report
           path: security-artifacts/trivy-fs.json
           retention-days: 30
+
   iac-scan:
     name: IaC Scan (Trivy config)
     runs-on: ubuntu-latest
@@ -142,16 +144,19 @@ jobs:
       - name: Build Docker image
         run: docker build -t my-secure-app:scan .
 
+      - name: Save image to tar
+        run: docker save my-secure-app:scan -o /tmp/image.tar
+
       - name: Run Trivy image scan
         run: |
           docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v /tmp/image.tar:/tmp/image.tar \
             -v "${{ github.workspace }}:/repo" \
             aquasec/trivy:latest image \
+            --input /tmp/image.tar \
             --format json \
             --output /repo/security-artifacts/trivy-image.json \
-            --exit-code 0 \
-            my-secure-app:scan
+            --exit-code 0
         continue-on-error: true
 
       - name: Upload Trivy image report

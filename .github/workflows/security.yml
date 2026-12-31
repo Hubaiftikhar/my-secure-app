@@ -72,3 +72,31 @@ jobs:
           name: semgrep-report
           path: security-artifacts/semgrep.sarif
           retention-days: 30
+  sca-scan:
+    name: Dependency Scan (Trivy fs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Make artifacts folder
+        run: mkdir -p security-artifacts
+
+      - name: Run Trivy filesystem scan
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo" \
+            aquasec/trivy:latest fs \
+            --format json \
+            --output /repo/security-artifacts/trivy-fs.json \
+            --exit-code 0 \
+            /repo
+        continue-on-error: true
+
+      - name: Upload Trivy FS report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-report
+          path: security-artifacts/trivy-fs.json
+          retention-days: 30

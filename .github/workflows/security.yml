@@ -166,6 +166,7 @@ jobs:
           name: trivy-image-report
           path: security-artifacts/trivy-image.json
           retention-days: 30
+
   dast-scan:
     name: Dynamic Testing (OWASP ZAP)
     runs-on: ubuntu-latest
@@ -209,4 +210,94 @@ jobs:
             security-artifacts/zap-report.json
             security-artifacts/zap-report.html
           retention-days: 30
-          
+
+  security-gate:
+    name: Unified Security Gate
+    runs-on: ubuntu-latest
+    needs: [secret-scan, sast-scan, sca-scan, iac-scan, image-scan, dast-scan]
+    if: always()
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all scan artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: security-artifacts
+
+      - name: Run unified gate check
+        id: gate
+        run: |
+          python3 - << 'EOF'
+          import json, glob, sys
+
+          blocked = []
+          base = "security-artifacts"
+
+          def add(msg):
+              blocked.append(msg)
+
+          # 1. Gitleaks
+          for f in glob.glob(f"{base}/gitleaks-report/*.json"):
+              data = json.load(open(f))
+              if isinstance(data, list) and len(data) > 0:
+                  add(f"Gitleaks: {len(data)} secret(s) detected")
+
+          # 2. Semgrep (SARIF)
+          for f in glob.glob(f"{base}/semgrep-report/*.sarif"):
+              data = json.load(open(f))
+              for run in data.get("runs", []):
+                  for r in run.get("results", []):
+                      lvl = r.get("level", "").lower()
+                      if lvl in ("error", "critical", "high"):
+                          add(f"Semgrep: {r.get('ruleId')} ({lvl})")
+
+          # 3,4,5. Trivy JSONs
+          trivy_files = {
+              "trivy-fs-report": "trivy-fs",
+              "trivy-config-report": "trivy-config",
+              "trivy-image-report": "trivy-image"
+          }
+          for folder, label in trivy_files.items():
+              for f in glob.glob(f"{base}/{folder}/*.json"):
+                  data = json.load(open(f))
+                  for result in data.get("Results", []):
+                      for v in result.get("Vulnerabilities", []) or []:
+                          if v.get("Severity") in ("CRITICAL", "HIGH"):
+                              add(f"{label}: {v.get('VulnerabilityID')} ({v.get('Severity')})")
+                      for m in result.get("Misconfigurations", []) or []:
+                          if m.get("Severity") in ("CRITICAL", "HIGH"):
+                              add(f"{label}: {m.get('ID')} ({m.get('Severity')})")
+
+          # 6. ZAP JSON
+          for f in glob.glob(f"{base}/zap-report/*.json"):
+              data = json.load(open(f))
+              for site in data.get("site", []):
+                  for alert in site.get("alerts", []):
+                      risk = int(alert.get("riskcode", 0))
+                      if risk >= 3:
+                          add(f"ZAP: {alert.get('alert')} (risk {risk})")
+
+          print("=== UNIFIED SECURITY GATE ===")
+          if blocked:
+              print("FAILED — CRITICAL/HIGH findings found:")
+              for b in blocked:
+                  print(" -", b)
+              sys.exit(1)
+          else:
+              print("PASSED — no CRITICAL/HIGH issues.")
+          EOF
+
+      - name: Allow override via PR label
+        if: failure() && contains(github.event.pull_request.labels.*.name, 'security-review-approved')
+        run: |
+          echo "Security review label present. Overriding gate failure."
+          exit 0
+
+      - name: Upload gate summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-result
+          path: security-artifacts
+          retention-days: 30

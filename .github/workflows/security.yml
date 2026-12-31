@@ -166,3 +166,47 @@ jobs:
           name: trivy-image-report
           path: security-artifacts/trivy-image.json
           retention-days: 30
+  dast-scan:
+    name: Dynamic Testing (OWASP ZAP)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Make artifacts folder
+        run: mkdir -p security-artifacts
+
+      - name: Build app image
+        run: docker build -t my-secure-app:dast .
+
+      - name: Start the app
+        run: |
+          docker run -d --name target-app -p 3000:3000 my-secure-app:dast
+          sleep 5
+          curl -f http://localhost:3000 || exit 1
+
+      - name: Run OWASP ZAP baseline scan
+        run: |
+          docker run --rm --network host \
+            -v "${{ github.workspace }}:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+            -t http://localhost:3000 \
+            -J /zap/wrk/security-artifacts/zap-report.json \
+            -r /zap/wrk/security-artifacts/zap-report.html \
+            -I || true
+
+      - name: Stop the app
+        if: always()
+        run: docker stop target-app || true
+
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report
+          path: |
+            security-artifacts/zap-report.json
+            security-artifacts/zap-report.html
+          retention-days: 30
+          
